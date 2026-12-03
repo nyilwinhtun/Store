@@ -19,6 +19,7 @@ const MARKER_PREFIX = 'minimart-sync-manifest-marker-v3';
 const UPDATED_EVENT = 'minimart-cloud-manifest-updated';
 const FAILED_EVENT = 'minimart-cloud-manifest-write-failed';
 const PRELOAD_TIMEOUT_MS = 4_000;
+const SAVE_TIMEOUT_MS = 6_000;
 
 const cache = new Map<string, SyncManifest | null>();
 const preloading = new Map<string, Promise<SyncManifest | null>>();
@@ -226,7 +227,7 @@ export async function saveManifest(uid: string, businessId: string, records: Rec
   cache.set(cacheKey(uid, businessId), manifest);
   const markerSaved = writeMarker(uid, businessId, manifest.savedAt);
   try {
-    await writeDurableValue(manifestStorageKey(uid, businessId), JSON.stringify(manifest));
+    await withTimeout(writeDurableValue(manifestStorageKey(uid, businessId), JSON.stringify(manifest)), SAVE_TIMEOUT_MS);
     removeLegacy(uid, businessId);
     dispatch(UPDATED_EVENT, uid);
     return true;
