@@ -18,6 +18,7 @@ export * from '../lib/syncTypes';
 
 const DELETED_HASH = '__MINIMART_DELETED__';
 const MISSING_HASH = '__MINIMART_MISSING__';
+const SYNC_WRITE_TIMEOUT_MS = 20_000;
 const safeJson = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 function stableStringify(value: unknown): string {
@@ -285,27 +286,42 @@ export async function writeItemsIfBaselineUnchanged(items: SyncItem[], uid: stri
     }
     const chunk = items.slice(offset, offset + 400);
     let committedAttemptWriteCount = 0;
-    await runTransaction(firestore, async (transaction) => {
-      const refs = chunk.map((item) => refFor(item));
-      const snapshots = await Promise.all(refs.map((ref) => transaction.get(ref)));
-      const writes: Array<{ item: SyncItem; index: number }> = [];
-      snapshots.forEach((snapshot, index) => {
-        const item = chunk[index];
-        const data = snapshot.exists() ? snapshot.data() : null;
-        const remoteHash = !data ? MISSING_HASH : data.deleted === true ? DELETED_HASH : hashPayload(data.payload);
-        const desiredHash = hashOf(item);
-        if (remoteHash === desiredHash) return;
-        const baseHash = baseline.records[item.key]?.hash ?? MISSING_HASH;
-        if (remoteHash !== baseHash) {
-          const conflict = new Error(`Server data changed during Auto Sync: ${item.kind} / ${item.id}`);
-          conflict.name = 'SyncConflictError';
-          throw conflict;
-        }
-        writes.push({ item, index });
-      });
-      committedAttemptWriteCount = writes.length;
-      for (const { item, index } of writes) transaction.set(refs[index], cloudDocument(item, uid), { merge: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const timeoutError = new Error('Cloud Sync တင်နေစဉ် အချိန်ကြာမြင့်နေပါတယ်။ Internet ချိတ်ဆက်မှုကို စစ်ဆေးပြီး ထပ်စမ်းပါ။') as Error & { code?: string };
+        timeoutError.code = 'deadline-exceeded';
+        reject(timeoutError);
+      }, SYNC_WRITE_TIMEOUT_MS);
     });
+    try {
+      await Promise.race([
+        runTransaction(firestore, async (transaction) => {
+          const refs = chunk.map((item) => refFor(item));
+          const snapshots = await Promise.all(refs.map((ref) => transaction.get(ref)));
+          const writes: Array<{ item: SyncItem; index: number }> = [];
+          snapshots.forEach((snapshot, index) => {
+            const item = chunk[index];
+            const data = snapshot.exists() ? snapshot.data() : null;
+            const remoteHash = !data ? MISSING_HASH : data.deleted === true ? DELETED_HASH : hashPayload(data.payload);
+            const desiredHash = hashOf(item);
+            if (remoteHash === desiredHash) return;
+            const baseHash = baseline.records[item.key]?.hash ?? MISSING_HASH;
+            if (remoteHash !== baseHash) {
+              const conflict = new Error(`Server data changed during Auto Sync: ${item.kind} / ${item.id}`);
+              conflict.name = 'SyncConflictError';
+              throw conflict;
+            }
+            writes.push({ item, index });
+          });
+          committedAttemptWriteCount = writes.length;
+          for (const { item, index } of writes) transaction.set(refs[index], cloudDocument(item, uid), { merge: true });
+        }),
+        timeoutPromise,
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
     transactionChunkCount += 1;
     committedWriteCount += committedAttemptWriteCount;
     recordFirestoreActivity(uid, 'read', 'sync-transaction-check', chunk.length);

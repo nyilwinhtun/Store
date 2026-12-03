@@ -181,7 +181,15 @@ function OwnerAutoSyncEngine({ user }: { user: User }) {
       && sharedReady.size + sharedBlocked.size >= sharedRecordKinds.length
       && navigator.onLine;
     const reconcile = async () => {
-      if (disposed || bootstrapping || !isReady()) return;
+      if (disposed || bootstrapping) return;
+      if (!navigator.onLine) {
+        publishAutoSyncStatus(uid, { state: 'offline', message: 'Internet မရှိပါ။ POS Local Data ကို ဆက်သုံးနိုင်ပြီး ပြန်ချိတ်မိလျှင် နောက်ဆုံးပြောင်းလဲမှုများကိုသာ ပြန်ညှိပါမယ်။' });
+        return;
+      }
+      if (!coreListenersReady()) {
+        publishAutoSyncStatus(uid, { state: 'connecting', message: 'Cloud Listener များကို ချိတ်ဆက်နေပါတယ်။ ပြီးဆုံးတာနဲ့ ပြောင်းလဲမှုကို Sync လုပ်ပါမယ်။' });
+        return;
+      }
       // A merge must never run against the pre-hydration default store: local
       // collections would look empty and be pushed as cloud deletions.
       if (!usePosStore.persist.hasHydrated()) {
@@ -692,9 +700,13 @@ function OwnerAutoSyncEngine({ user }: { user: User }) {
       'cashMovements', 'branchFinanceLedgerEntries', 'cashierAdvanceReconciliations', 'branchFinanceReconciliations', 'customers', 'suppliers', 'priceGroups', 'settings', 'ownerProfile',
     ] as const;
     const unsubscribeStore = usePosStore.subscribe((state, previousState) => {
-      if (applyingRemote || shipmentCommitInProgress || !isReady()) return;
+      if (applyingRemote || shipmentCommitInProgress || bootstrapping || !navigator.onLine) return;
       const businessDataChanged = localSyncFields.some((field) => state[field] !== previousState[field]);
       if (businessDataChanged) {
+        if (!coreListenersReady()) {
+          publishAutoSyncStatus(uid, { state: 'connecting', message: 'Cloud Listener များ ချိတ်ဆက်ပြီးတာနဲ့ ပြောင်းလဲမှုကို Sync လုပ်ပါမယ်။' });
+          return;
+        }
         publishAutoSyncStatus(uid, { state: 'connecting', message: 'ပြောင်းလဲမှုကို Firebase Cloud သို့ Sync လုပ်နေပါတယ်။' });
         scheduleReconcile('local');
       }
@@ -763,16 +775,21 @@ function OwnerAutoSyncEngine({ user }: { user: User }) {
       }
     };
     const onManualSyncRequested = () => {
+      if (!navigator.onLine) {
+        publishAutoSyncStatus(uid, { state: 'offline', message: 'Internet မရှိပါ။ POS Local Data ကို ဆက်သုံးနိုင်ပြီး ပြန်ချိတ်မိလျှင် နောက်ဆုံးပြောင်းလဲမှုများကိုသာ ပြန်ညှိပါမယ်။' });
+        return;
+      }
       if (bootstrapping) {
         bootstrapAttempted = false;
         tryBootstrapFromSnapshots();
         return;
       }
-      if (!isReady() && navigator.onLine) {
+      if (!isReady()) {
         refreshIncrementalListeners();
         publishAutoSyncStatus(uid, { state: 'connecting', message: 'Cloud Listener များကို ပြန်လည်ချိတ်ဆက်နေပါတယ်။' });
         return;
       }
+      publishAutoSyncStatus(uid, { state: 'connecting', message: 'Cloud Sync ကို စစ်ဆေးနေပါတယ်။' });
       scheduleReconcile('remote');
     };
     const onManifestWriteFailed = (event: Event) => {
